@@ -68,21 +68,31 @@ function Confirm-CaptureScope {
     }
     throw 'Editor window not visible.'
 }
+function Set-TestCapsLock([bool]$Enabled) {
+    Assert-EditorFocus
+    if ([Windows.Forms.Control]::IsKeyLocked([Windows.Forms.Keys]::CapsLock) -eq $Enabled) { return }
+    $null = Send-PtChord -Hwnd $qaEditorHandle -Key 0x14
+    $null = Wait-PtCondition -TimeoutSeconds 3 -Description "Caps Lock state $Enabled" -Probe {
+        Assert-EditorFocus
+        [Windows.Forms.Control]::IsKeyLocked([Windows.Forms.Keys]::CapsLock) -eq $Enabled
+    }
+}
 function Test-SelectorGesture {
-    param([char]$Letter, [char]$Base, [char]$Expected, [bool]$WithShift)
+    param([char]$Letter, [char]$Base, [char]$Expected, [bool]$WithShift, [bool]$Caps = $false)
     $qaText.Clear()
     Assert-EditorFocus
-    if ([Windows.Forms.Control]::IsKeyLocked([Windows.Forms.Keys]::CapsLock)) {
-        throw 'Caps Lock is on. Expected the default test desktop state.'
+    if ([Windows.Forms.Control]::IsKeyLocked([Windows.Forms.Keys]::CapsLock) -ne $Caps) {
+        throw 'Unexpected Caps Lock state.'
     }
     if (-not (Test-PtWindowCloaked $qaPopup.hwnd)) { throw 'Quick Accent is already visible.' }
     $qaExpectedText = [string]$Expected
-    $qaBaseText = if ($WithShift) { ([string]$Base).ToUpperInvariant() } else { [string]$Base }
+    $qaBaseText = if ($WithShift -or $Caps) { ([string]$Base).ToUpperInvariant() } else { [string]$Base }
     $qaCode = 'U+{0:X4}' -f [int]$Expected
-    $qaCapture = Join-Path $OutputDir "$qaLayout-$Letter-$qaCode.png"
+    $qaSuffix = if ($Caps) { '-CapsLock' } else { '' }
+    $qaCapture = Join-Path $OutputDir "$qaLayout-$Letter-$qaCode$qaSuffix.png"
     [uint16[]]$qaMods = @()
     if ($WithShift) { $qaMods = @(0xA0) }
-    Write-Host "Testing $qaLayout VK_$Letter Shift=$WithShift -> $qaCode"
+    Write-Host "Testing $qaLayout VK_$Letter Shift=$WithShift CapsLock=$Caps -> $qaCode"
     Invoke-PtQuickAccentGesture -WindowHandle $qaEditorHandle -KeyCode ([uint16]$Letter) -TriggerCode 0x20 -Modifiers $qaMods -DelayMs 0 -Observe {
         $null = Wait-PtCondition -TimeoutSeconds 12 -Description "visible toolbar for $qaCode" -Probe {
             Assert-EditorFocus
@@ -103,7 +113,7 @@ function Test-SelectorGesture {
         Assert-EditorFocus
         (Test-PtWindowCloaked $qaPopup.hwnd) -and $qaText.Text -ceq $qaExpectedText
     }
-    Write-Host "PASS $qaLayout VK_$Letter Shift=$WithShift visible selector and exact insertion $qaCode"
+    Write-Host "PASS $qaLayout VK_$Letter Shift=$WithShift CapsLock=$Caps visible selector and exact insertion $qaCode"
 }
 $qaApp = $null
 $qaForm = $null
@@ -164,18 +174,29 @@ try {
         Assert-EditorFocus
         if ([Windows.Forms.InputLanguage]::CurrentInputLanguage.Handle -ne $inputLanguage.Handle) { throw 'Layout switch failed.' }
         Write-Host "Thread layout: $qaLayout, $($inputLanguage.LayoutName)"
-        foreach ($case in @(
+        $allCases = @(
             @{ Letter='Y'; Russian=0x043D; Lower=0x04A3; Upper=0x04A2 }
             @{ Letter='J'; Russian=0x043E; Lower=0x04E9; Upper=0x04E8 }
             @{ Letter='E'; Russian=0x0443; Lower=0x04AF; Upper=0x04AE }
-        )) {
+        )
+        foreach ($case in $allCases) {
             $baseLetter = if ($qaLayout -eq 'ru-RU') { [char]$case.Russian } else { $case.Letter.ToLowerInvariant() }
             Test-SelectorGesture $case.Letter $baseLetter ([char]$case.Lower) $false
             Test-SelectorGesture $case.Letter $baseLetter ([char]$case.Upper) $true
             $qaCount += 2
         }
+        try {
+            Set-TestCapsLock $true
+            foreach ($case in $allCases) {
+                $baseLetter = if ($qaLayout -eq 'ru-RU') { [char]$case.Russian } else { $case.Letter.ToLowerInvariant() }
+                Test-SelectorGesture $case.Letter $baseLetter ([char]$case.Upper) $false $true
+                $qaCount++
+            }
+        } finally {
+            Set-TestCapsLock $false
+        }
     }
-    if ($qaCount -ne 12) { throw "Expected twelve successful key gestures, got $qaCount." }
+    if ($qaCount -ne 18) { throw "Expected eighteen successful key gestures, got $qaCount." }
     Write-Host "PASS $qaCount gestures with standalone PowerToys.PowerAccent.exe. Settings UI and Runner were not exercised."
 } catch {
     if ($qaApp -and -not $qaApp.HasExited) {
