@@ -257,13 +257,9 @@ try {
     $mainSettings = $ownedSettings
     $knownWindows = @(Get-PtNativeWindow -ProcessId $settingsApp.Id | ForEach-Object { $_.Hwnd })
     Assert-SettingsWindow
-    $openGuide = $null
-    if ($card.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$openGuide)) {
-        $openGuide.Invoke()
-    } else {
-        Focus-SettingsControl $card
-        Send-SettingsKey $card 0x0D
-    }
+    # SettingsCard advertises InvokePattern but the WinUI provider can reject the cast.
+    Focus-SettingsControl $card
+    Send-SettingsKey $card 0x0D
     $ownedSettings = Wait-PtCondition -Description 'new foreground Character reference guide owned by Settings' -TimeoutSeconds 20 -Probe {
         foreach ($w in @(Get-PtNativeWindow -Visible -ProcessId $settingsApp.Id)) {
             if ($w.Hwnd -notin $knownWindows -and $w.Title -eq 'Character reference guide' -and
@@ -310,6 +306,15 @@ try {
         }
         Assert-SettingsWindow
         (Get-SettingsRoot).GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    } catch {
+        $guideFailure = $_
+        try {
+            Save-SettingsEvidence 'guide-diagnostic.png'
+            $guideIds = (Get-SettingsRoot).FindAll($descendants,[Windows.Automation.Condition]::TrueCondition) |
+                ForEach-Object { $_.Current.AutomationId } | Where-Object { $_ } | Select-Object -Unique -First 45
+            Write-Host "Guide identifiers: $($guideIds -join ', ')"
+        } catch { Write-Warning 'No safe capture of reference guide on failure.' }
+        throw $guideFailure
     } finally {
         $ownedSettings = $mainSettings
     }
