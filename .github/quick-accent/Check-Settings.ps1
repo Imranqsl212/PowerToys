@@ -146,12 +146,11 @@ try {
     [IO.File]::WriteAllText($generalJson, '{"enabled":{"QuickAccent":true}}')
     $settingsApp = Start-Process -FilePath $Exe -WorkingDirectory (Split-Path -Parent $Exe) -PassThru
     Write-Host "Standalone Debug Settings $((Get-FileHash -Algorithm SHA256 $Exe).Hash) PID=$($settingsApp.Id)"
-    $ownedSettings = Wait-PtCondition -Description 'the Settings window with its own navigation tree' -TimeoutSeconds 60 -Probe {
+    $ownedSettings = Wait-PtCondition -Description 'the owned PowerToys Settings main window' -TimeoutSeconds 30 -Probe {
         if ($settingsApp.HasExited) { throw "Standalone Settings exited with $($settingsApp.ExitCode)." }
         foreach ($win in @(Get-PtNativeWindow -ProcessId $settingsApp.Id -Visible)) {
             if ($win.Minimized -or (Test-PtWindowCloaked -Hwnd $win.Hwnd)) { continue }
-            $candidate = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$win.Hwnd)
-            if ($candidate -and (Find-SettingsElement -Id 'DashboardNavItem' -Within $candidate)) {
+            if ($win.Title -in @('PowerToys Settings','Administrator: PowerToys Settings')) {
                 return Get-PtWindowIdentity -Hwnd $win.Hwnd
             }
         }
@@ -161,6 +160,17 @@ try {
     $windowPattern = $null
     if ($root.TryGetCurrentPattern([Windows.Automation.WindowPattern]::Pattern,[ref]$windowPattern) -and $windowPattern.Current.CanMaximize) {
         $windowPattern.SetWindowVisualState([Windows.Automation.WindowVisualState]::Maximized)
+    }
+    $null = Wait-PtCondition -TimeoutSeconds 12 -Description 'Settings shell loaded' -Probe {
+        (Find-SettingsElement -Id 'DashboardNavItem') -or (Find-SettingsElement -Id 'SearchBox') -or (Find-SettingsElement -Id 'AppTitleBar')
+    }
+    if (-not (Find-SettingsElement -Id 'InputOutputNavItem')) {
+        $paneToggle = Find-SettingsElement -Id 'PaneToggleButton'
+        if (-not $paneToggle) { $paneToggle = Find-SettingsElement -Id 'PaneButton' }
+        if ($paneToggle -and $paneToggle.Current.IsEnabled -and -not $paneToggle.Current.IsOffscreen) {
+            Assert-SettingsWindow
+            $paneToggle.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
     }
     $group = Wait-SettingsId 'InputOutputNavItem'
     $expander = $group.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
@@ -246,10 +256,22 @@ try {
     else { Write-Host 'Standalone Debug mode has no Runner IPC. Disk persistence is NOT verified.' }
 } catch {
     $originalFailure = $_
+    Write-Host $originalFailure.ScriptStackTrace
+    if ($settingsApp -and -not $settingsApp.HasExited) {
+        foreach ($win in @(Get-PtNativeWindow -ProcessId $settingsApp.Id)) {
+            if ($win.Visible) {
+                Write-Host "Settings window class=$($win.ClassName) title=$($win.Title) minimized=$($win.Minimized) cloaked=$(Test-PtWindowCloaked $win.Hwnd)"
+            }
+        }
+    }
+    Get-ChildItem -Path "$settingsFolder/Settings/Logs" -Filter '*.log' -Recurse -ErrorAction SilentlyContinue |
+        Select-String -Pattern 'Error|Exception|failed' | Select-Object -Last 8 |
+        ForEach-Object { Write-Host $_.Line.Substring(0, [Math]::Min(250, $_.Line.Length)) }
     if ($ownedSettings -and $settingsApp -and -not $settingsApp.HasExited) {
         try {
+            Save-SettingsEvidence 'settings-diagnostic.png'
             $ids = (Get-SettingsRoot).FindAll($descendants,[Windows.Automation.Condition]::TrueCondition) |
-                ForEach-Object { $_.Current.AutomationId } | Where-Object { $_ -match '(NavItem|CharacterSet|QuickAccent|PrimaryButton|CloseButton|TextBox)' }
+                ForEach-Object { $_.Current.AutomationId } | Where-Object { $_ -match '(NavItem|CharacterSet|QuickAccent|PrimaryButton|CloseButton|TextBox|Pane|TitleBar|Search|Menu|Navigation)' }
             Write-Warning "Scoped Settings UIA identifiers: $($ids -join ', ')"
         } catch { Write-Warning 'No readable Settings navigation tree on failure.' }
     }
