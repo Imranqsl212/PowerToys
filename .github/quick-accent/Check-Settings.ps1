@@ -251,6 +251,69 @@ try {
         Save-SettingsEvidence 'settings-kyrgyz-reopened.png'
         Write-Host "PASS Save and reopen in the same Settings process: $expectedName remains selected, $($counter.Current.Name)."
     }
+    # Open the actual Settings-owned guide. Never invoke the character copy buttons.
+    $card = Wait-SettingsId 'ReferenceGuideCard'
+    Show-SettingsControl $card
+    $mainSettings = $ownedSettings
+    $knownWindows = @(Get-PtNativeWindow -ProcessId $settingsApp.Id | ForEach-Object { $_.Hwnd })
+    Assert-SettingsWindow
+    $openGuide = $null
+    if ($card.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$openGuide)) {
+        $openGuide.Invoke()
+    } else {
+        Focus-SettingsControl $card
+        Send-SettingsKey $card 0x0D
+    }
+    $ownedSettings = Wait-PtCondition -Description 'new foreground Character reference guide owned by Settings' -TimeoutSeconds 20 -Probe {
+        foreach ($w in @(Get-PtNativeWindow -Visible -ProcessId $settingsApp.Id)) {
+            if ($w.Hwnd -notin $knownWindows -and $w.Title -eq 'Character reference guide' -and
+                -not (Test-PtWindowCloaked $w.Hwnd) -and (Test-PtForeground -Hwnd $w.Hwnd)) {
+                return Get-PtWindowIdentity $w.Hwnd
+            }
+        }
+    }
+    try {
+        # The guide filters by character, not set name. Read UIA properties only for the resulting card.
+        $search = Wait-SettingsId 'SearchBox'
+        $inputBox = Wait-PtCondition -Description 'guide character search field' -Probe { Find-SettingsElement -Id 'TextBox' -Within $search }
+        $query = $inputBox.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        Assert-SettingsWindow
+        if ($query.Current.Value -or $inputBox.Current.ProcessId -ne $settingsApp.Id) { throw 'Unexpected guide search field.' }
+        $query.SetValue('ң')
+        $guideList = Wait-PtCondition -Description 'guide filtered to Kyrgyz Cyrillic' -Probe {
+            $list = Find-SettingsElement -Id 'LanguagesListView'
+            if (-not $list -or $query.Current.Value -cne 'ң') { return }
+            $nameProp = [Windows.Automation.AutomationElement]::NameProperty
+            $headings = @($list.FindAll($descendants,[Windows.Automation.PropertyCondition]::new($nameProp,$expectedName)) | Where-Object { -not $_.Current.IsOffscreen })
+            $keyE = $list.FindFirst($descendants,[Windows.Automation.PropertyCondition]::new($nameProp,'E'))
+            if ($headings.Count -and $keyE -and -not $keyE.Current.IsOffscreen) { $list }
+        }
+        Save-SettingsEvidence 'settings-kyrgyz-guide.png'
+        $parts = @($guideList.FindAll($descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object {
+            $p = $_.Current
+            if ($p.Name -and -not $p.IsOffscreen -and $p.BoundingRectangle.Width -gt 0) {
+                [pscustomobject]@{ Name=$p.Name; Rect=$p.BoundingRectangle; Type=$p.ControlType.ProgrammaticName }
+            }
+        })
+        foreach ($pair in @(
+            @{ Key='E'; Letter='ү'; Name='CYRILLIC SMALL LETTER STRAIGHT U' }
+            @{ Key='J'; Letter='ө'; Name='CYRILLIC SMALL LETTER BARRED O' }
+            @{ Key='Y'; Letter='ң'; Name='CYRILLIC SMALL LETTER EN WITH DESCENDER' }
+        )) {
+            $keyLabel = @($parts | Where-Object { $_.Name -ceq $pair.Key -and $_.Type -eq 'ControlType.Text' })
+            $buttons = @($parts | Where-Object { $_.Name -in @($pair.Name,$pair.Letter) -and $_.Type -eq 'ControlType.Button' })
+            if ($keyLabel.Count -ne 1 -or $buttons.Count -ne 1) { throw "Unexpected guide entries for $($pair.Key). UIA names: $($parts.Name -join ', ')" }
+            $k = $keyLabel[0].Rect
+            $b = $buttons[0].Rect
+            if ($k.Right -gt $b.Left -or $k.Bottom -le $b.Top -or $k.Top -ge $b.Bottom) { throw "Guide row mismatch for $($pair.Key)." }
+            Write-Host "PASS Guide UIA $($pair.Key) -> $($pair.Letter) [$($buttons[0].Name)] on the same visible row."
+        }
+        Assert-SettingsWindow
+        (Get-SettingsRoot).GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    } finally {
+        $ownedSettings = $mainSettings
+    }
+
     $saved = if (Test-Path -LiteralPath $moduleJson) { (Get-Content -LiteralPath $moduleJson -Raw | ConvertFrom-Json).properties.selected_lang.value }
     if ($saved -ceq 'KY_CYRL') { Write-Host 'Module JSON contains KY_CYRL. A restart was not tested.' }
     else { Write-Host 'Standalone Debug mode has no Runner IPC. Disk persistence is NOT verified.' }
