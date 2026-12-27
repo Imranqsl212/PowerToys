@@ -2,6 +2,7 @@ name: Quick Accent Windows validation
 on:
   push:
     branches: [branch-53177-windows]
+    paths: ['.github/quick-accent/Check-QuickAccent.ps1', 'src/modules/poweraccent/**']
 
 permissions:
   contents: read

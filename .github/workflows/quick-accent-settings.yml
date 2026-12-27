@@ -1,0 +1,90 @@
+name: Quick Accent Settings validation
+on:
+  push:
+    branches: [branch-53177-windows]
+    paths: ['.github/quick-accent/Check-Settings.ps1', '.github/workflows/quick-accent-settings.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  quick-accent:
+    if: github.repository == 'Imranqsl212/PowerToys'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 35
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      VCPKG_DISABLE_METRICS: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check Windows desktop and build tools
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture
+          $session = (Get-Process -Id $PID).SessionId
+          "Desktop session $session, interactive=$([Environment]::UserInteractive)"
+          Add-Type -AssemblyName System.Windows.Forms
+          [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          if (!$session -or ![Environment]::UserInteractive) { throw 'Interactive desktop required' }
+          Get-Command winapp,nuget -ErrorAction SilentlyContinue | Select-Object Name,Version
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          "VS: $vs"
+          $vcpkg = Join-Path $vs 'VC\vcpkg'
+          if (Test-Path "$vcpkg\vcpkg.exe") { "VCPKG_ROOT=$vcpkg" >> $env:GITHUB_ENV }
+          Get-PSDrive -Name C,D -ErrorAction SilentlyContinue | Select-Object Name,Free
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Verify source revision
+        shell: pwsh
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/Imranqsl212/PowerToys.git 7f66eeffeb33c41e60aa165df08e50fe41066ea4
+          git diff --exit-code --stat 7f66eeffeb33c41e60aa165df08e50fe41066ea4 HEAD -- src
+          if ($LASTEXITCODE) { throw 'Unexpected source changes' }
+          $parseErrors = $null
+          $null = [Management.Automation.Language.Parser]::ParseFile("$PWD/.github/quick-accent/Check-Settings.ps1", [ref]$null, [ref]$parseErrors)
+          if ($parseErrors) { throw ($parseErrors.Message -join ', ') }
+      - name: Restore the exact debug build for repeat UI runs
+        id: desktop
+        uses: actions/cache/restore@v4
+        with:
+          key: quick-accent-settings-win-x64-7f66eeffeb33c41e60aa165df08e50fe41066ea4
+          path: x64/Debug/WinUI3Apps
+      - name: Restore and build the WinUI Settings app
+        id: compile
+        if: steps.desktop.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          dotnet --version
+          nuget restore packages.config -PackagesDirectory "$PWD\packages" -ConfigFile NuGet.config -NonInteractive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\tools\build\build.ps1 -Path src\settings-ui\Settings.UI -Platform x64 -Configuration Debug -ExtraArgs @('/restore','/p:RestorePackagesConfig=true')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Item x64\Debug\WinUI3Apps\PowerToys.Settings.exe | Select-Object Name,Length
+      - name: Cache the isolated WinUI build for UI retries
+        if: steps.compile.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          key: quick-accent-settings-win-x64-7f66eeffeb33c41e60aa165df08e50fe41066ea4
+          path: x64/Debug/WinUI3Apps
+      - name: Show compiler errors
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path artifacts\logs -Filter '*.errors.log' -Recurse -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-Content $_.FullName -TotalCount 20 }
+      - name: Check the live character set picker, save and reopen
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -STA -File .github/quick-accent/Check-Settings.ps1 -Exe x64/Debug/WinUI3Apps/PowerToys.Settings.exe -OutputDir "$env:RUNNER_TEMP/settings-pictures"
+      - name: Save scoped Quick Accent images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quick-accent-settings-pictures
+          path: ${{ runner.temp }}/settings-pictures/*.png
+          if-no-files-found: ignore
+          retention-days: 2
