@@ -1,0 +1,53 @@
+name: Quick Accent Windows validation
+on:
+  push:
+    branches: [branch-53177-windows]
+
+permissions:
+  contents: read
+
+jobs:
+  quick-accent:
+    if: github.repository == 'Imranqsl212/PowerToys'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 35
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      VCPKG_DISABLE_METRICS: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check Windows desktop and build tools
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture
+          $session = (Get-Process -Id $PID).SessionId
+          "Desktop session $session, interactive=$([Environment]::UserInteractive)"
+          Add-Type -AssemblyName System.Windows.Forms
+          [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          if (!$session -or ![Environment]::UserInteractive) { throw 'Interactive desktop required' }
+          Get-Command winapp,nuget -ErrorAction SilentlyContinue | Select-Object Name,Version
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          "VS: $vs"
+          $vcpkg = Join-Path $vs 'VC\vcpkg'
+          if (Test-Path "$vcpkg\vcpkg.exe") { "VCPKG_ROOT=$vcpkg" >> $env:GITHUB_ENV }
+          Get-PSDrive -Name C,D -ErrorAction SilentlyContinue | Select-Object Name,Free
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Restore and build the WinUI Quick Accent module
+        shell: pwsh
+        run: |
+          dotnet --version
+          nuget restore packages.config -PackagesDirectory "$PWD\packages" -ConfigFile NuGet.config -NonInteractive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\tools\build\build.ps1 -Path src\modules\poweraccent\PowerAccent.UI -Platform x64 -Configuration Debug -ExtraArgs @('/restore','/p:RestorePackagesConfig=true')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Item x64\Debug\WinUI3Apps\PowerToys.PowerAccent.exe | Select-Object Name,Length
+      - name: Show compiler errors
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path artifacts\logs -Filter '*.errors.log' -Recurse -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-Content $_.FullName -TotalCount 20 }
