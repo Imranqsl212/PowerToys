@@ -36,7 +36,24 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
+      - name: Verify source revision
+        shell: pwsh
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/Imranqsl212/PowerToys.git 7f66eeffeb33c41e60aa165df08e50fe41066ea4
+          git diff --exit-code --stat 7f66eeffeb33c41e60aa165df08e50fe41066ea4 HEAD -- src
+          if ($LASTEXITCODE) { throw 'Unexpected source changes' }
+          $parseErrors = $null
+          $null = [Management.Automation.Language.Parser]::ParseFile("$PWD/.github/quick-accent/Check-QuickAccent.ps1", [ref]$null, [ref]$parseErrors)
+          if ($parseErrors) { throw ($parseErrors.Message -join ', ') }
+      - name: Restore the exact debug build for repeat UI runs
+        id: desktop
+        uses: actions/cache/restore@v4
+        with:
+          key: quick-accent-debug-win-x64-7f66eeffeb33c41e60aa165df08e50fe41066ea4
+          path: x64/Debug/WinUI3Apps
       - name: Restore and build the WinUI Quick Accent module
+        id: compile
+        if: steps.desktop.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           dotnet --version
@@ -45,9 +62,36 @@ jobs:
           .\tools\build\build.ps1 -Path src\modules\poweraccent\PowerAccent.UI -Platform x64 -Configuration Debug -ExtraArgs @('/restore','/p:RestorePackagesConfig=true')
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-Item x64\Debug\WinUI3Apps\PowerToys.PowerAccent.exe | Select-Object Name,Length
+      - name: Cache the isolated WinUI build for UI retries
+        if: steps.compile.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          key: quick-accent-debug-win-x64-7f66eeffeb33c41e60aa165df08e50fe41066ea4
+          path: x64/Debug/WinUI3Apps
       - name: Show compiler errors
         if: failure()
         shell: pwsh
         run: |
           Get-ChildItem -Path artifacts\logs -Filter '*.errors.log' -Recurse -ErrorAction SilentlyContinue |
             ForEach-Object { Get-Content $_.FullName -TotalCount 20 }
+      - name: Check the live selector and text insertion with both keyboard layouts
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -STA -File .github/quick-accent/Check-QuickAccent.ps1 -Exe x64/Debug/WinUI3Apps/PowerToys.PowerAccent.exe -OutputDir "$env:RUNNER_TEMP/selector"
+      - name: Save scoped Quick Accent images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quick-accent-selector
+          path: ${{ runner.temp }}/selector/*.png
+          if-no-files-found: ignore
+          retention-days: 2
+      - name: Build and run the native PowerAccent.Common test project
+        if: always() && steps.compile.outcome == 'success'
+        shell: pwsh
+        run: |
+          .\tools\build\build.ps1 -Path src\modules\poweraccent\PowerAccent.Common.UnitTests -Platform x64 -Configuration Debug -ExtraArgs @('/restore','/p:RestorePackagesConfig=true')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\x64\Debug\tests\PowerAccent.Common.UnitTests\PowerToys.PowerAccent.Common.UnitTests.exe --output Detailed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
